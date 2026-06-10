@@ -26,6 +26,7 @@ const SpeedMenu = require('./SpeedMenu');
 const { default: SideDrawerButton } = require('./SideDrawerButton');
 const { default: SideDrawer } = require('./SideDrawer');
 const usePlayer = require('./usePlayer');
+const { default: usePlayOnDevice } = require('./usePlayOnDevice');
 const useStatistics = require('./useStatistics');
 const useVideo = require('./useVideo');
 const { default: useSubtitles } = require('./useSubtitles');
@@ -38,6 +39,8 @@ const findTrackByLang = (tracks, lang) => tracks.find((track) => track.lang === 
 const findTrackById = (tracks, id) => tracks.find((track) => track.id === id);
 
 const GAMEPAD_HANDLER_ID = 'player';
+
+const CAST_DEVICES_REFRESH_INTERVAL = 5000;
 
 const Player = ({ urlParams, queryParams }) => {
     const { t } = useTranslation();
@@ -102,12 +105,15 @@ const Player = ({ urlParams, queryParams }) => {
     }, []);
 
     const castDevices = React.useMemo(() => {
-        return playbackDevices.filter(({ type }) => type === 'chromecast' || type === 'tv');
+        const seen = new Set();
+        return playbackDevices
+            .filter(({ type }) => type === 'chromecast' || type === 'tv')
+            .sort((a, b) => a.type === b.type ? 0 : a.type === 'chromecast' ? -1 : 1)
+            .filter(({ name }) => seen.has(name) ? false : seen.add(name));
     }, [playbackDevices]);
-    const castDevicesLoading = platform.shell.active && streamingServer.playbackDevices !== null && streamingServer.playbackDevices.type === 'Loading';
-    const castStreamingUrl = React.useMemo(() => {
-        return player.selected?.stream?.deepLinks?.externalPlayer?.streaming || null;
-    }, [player.selected]);
+    const [castDevicesSearching, setCastDevicesSearching] = React.useState(false);
+    const castDevicesLoading = platform.shell.active && (castDevicesSearching || (streamingServer.playbackDevices !== null && streamingServer.playbackDevices.type === 'Loading'));
+    const { streamingUrl: castStreamingUrl, playOnDevice } = usePlayOnDevice(player.selected?.stream ?? null);
     const shellCastSupported = platform.shell.active && castStreamingUrl !== null;
     const refreshCastDevices = React.useCallback(() => {
         if (platform.shell.active) {
@@ -120,23 +126,20 @@ const Player = ({ urlParams, queryParams }) => {
         }
     }, [platform.shell.active]);
     const onCastDeviceSelected = React.useCallback((deviceId) => {
-        if (castStreamingUrl) {
-            core.transport.dispatch({
-                action: 'StreamingServer',
-                args: {
-                    action: 'PlayOnDevice',
-                    args: {
-                        device: deviceId,
-                        source: castStreamingUrl,
-                    }
-                }
-            });
-            closeCastDevicesMenu();
-        }
-    }, [castStreamingUrl]);
+        playOnDevice(deviceId);
+        closeCastDevicesMenu();
+    }, [playOnDevice]);
     React.useEffect(() => {
-        if (castDevicesMenuOpen) {
+        if (castDevicesMenuOpen && platform.shell.active) {
+            setCastDevicesSearching(true);
             refreshCastDevices();
+            const interval = setInterval(refreshCastDevices, CAST_DEVICES_REFRESH_INTERVAL);
+            const timeout = setTimeout(() => setCastDevicesSearching(false), CAST_DEVICES_REFRESH_INTERVAL);
+            return () => {
+                clearInterval(interval);
+                clearTimeout(timeout);
+                setCastDevicesSearching(false);
+            };
         }
     }, [castDevicesMenuOpen, refreshCastDevices]);
 
